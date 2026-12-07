@@ -1266,6 +1266,16 @@ async function usageFind(k, prefix) {
   }
   return null;
 }
+// Every row for one key from `fromDay` (YYYY-MM-DD) on: [{ kind, day, n }].
+async function usageRange(k, fromDay) {
+  if (mode === 'postgres') {
+    const r = await pool.query('SELECT kind, day, n FROM usage_daily WHERE k=$1 AND day >= $2', [k, fromDay]);
+    return r.rows.map(x => ({ kind: x.kind, day: x.day, n: Number(x.n) || 0 }));
+  }
+  const out = [];
+  for (const [kk, n] of mem.usage) { const [a, kind, d] = kk.split('|'); if (a === k && d >= fromDay) out.push({ kind, day: d, n }); }
+  return out;
+}
 // Gives a reserved unit back when the work it paid for did not happen.
 async function releaseUsage(k, kind) {
   const day = usageDay();
@@ -1492,7 +1502,7 @@ module.exports = {
   init, storeMode, hasUrl, lastError, verifyPw,
   createUser, getUserByEmail, getUserById,
   createSession, getSessionUser, deleteSession, deleteUserSessions, purgeExpiredSessions, DUMMY_PW,
-  createVerifyToken, consumeVerifyToken, peekToken, markVerified, deleteTokens, setPassword, withLock, setStreakMail, streakCandidates, claimStreakNudge, setPlanPro, setProIf, reserveUsage, releaseUsage, usageFind,
+  createVerifyToken, consumeVerifyToken, peekToken, markVerified, deleteTokens, setPassword, withLock, setStreakMail, streakCandidates, claimStreakNudge, setPlanPro, setProIf, reserveUsage, releaseUsage, usageFind, usageRange,
   makeAffiliate, dropAffiliate, getUserByAffiliateCode, setReferrer, countReferrals,
   affiliateInfo, listAffiliates, getPayout, savePayout, payoutSummary,
   confirmAdult, findByStripeCustomer, setFirstPaid, addLedger, ledgerByRef, ledgerGroupSum, ledgerTotals, ledgerRows,

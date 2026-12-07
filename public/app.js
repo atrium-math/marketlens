@@ -48,6 +48,17 @@
   // Fire-and-forget event. Silently does nothing when analytics never loaded —
   // which is the case for anyone who declined the consent banner, and is the
   // point: no event should ever be the reason a click fails.
+  // The site's own count of each step towards Pro (Dec 6 2026): no cookie,
+  // no identifier, just "this happened". Sent around the market-data gate,
+  // which would otherwise stop it for visitors, and as a beacon so it still
+  // goes when the click navigates away.
+  function funnelHit(e) {
+    try {
+      const body = JSON.stringify({ e });
+      if (navigator.sendBeacon && navigator.sendBeacon('/api/funnel', new Blob([body], { type: 'application/json' }))) return;
+      window.fetch('/api/funnel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+    } catch (err) { /* counting must never break the page */ }
+  }
   function track(name, params) {
     try { if (typeof window.gtag === 'function') window.gtag('event', name, params || {}); }
     catch (e) { /* analytics must never break the app */ }
@@ -3573,6 +3584,7 @@
     if (!VIEWS.includes(name)) name = 'home';
     if (!opts || !opts.fromUrl) syncUrl(name, !!(opts && opts.replace));
     VIEWS.forEach(v => $('view-' + v).classList.toggle('hidden', v !== name));
+    const prevView = currentView;
     currentView = name;
     document.body.dataset.view = name;
     document.querySelectorAll('.drawer-link, .nav-link, .tab-link[data-view]').forEach(l => {
@@ -3614,7 +3626,7 @@
     if (name === 'alerts') loadAlerts();
     if (name === 'practice') loadPaper();
     if (name === 'admin') loadAdmin();
-    if (name === 'pricing') renderPricing();
+    if (name === 'pricing') { renderPricing(); if (prevView !== 'pricing') funnelHit('pricing'); }
     if (name === 'analyze') syncAnalyzeEmpty();
   }
   // The front page's sample (SPY on daily bars) is the one reading a visitor
@@ -4137,7 +4149,7 @@
   let proPeriod = '';
   // "See Pro" opens Pricing on the monthly plan (Dec 3 2026). Capture phase,
   // so the period is set before the link's own handler renders the page.
-  document.addEventListener('click', (e) => { const a = e.target.closest('[data-pro-period]'); if (a) proPeriod = a.dataset.proPeriod; }, true);
+  document.addEventListener('click', (e) => { const a = e.target.closest('[data-pro-period]'); if (a) { proPeriod = a.dataset.proPeriod; funnelHit('see_pro'); } }, true);
   function renderPricing() {
     const paused = !!(currentUser && currentUser.pause_from && Date.now() >= currentUser.pause_from && (!currentUser.pause_until || Date.now() < currentUser.pause_until));
     const pro = !!(currentUser && (currentUser.plan === 'pro' || paused));
@@ -4461,6 +4473,14 @@
       return `<tr><td>${esc(u.email)}${pills}</td><td>${esc(plan)}</td><td>${esc(ymd(u.created))}${u.referred_by ? ` <span class="admin-aff-code">via ${esc(u.referred_by)}</span>` : ''}</td><td>${risk}</td></tr>`;
     }).join('') + `</tbody></table></div></div>`;
     html += `<div class="admin-sec" id="adminFeedback"><div class="mkt-h">Feedback</div><p class="compare-note">Loading…</p></div>`;
+    // Steps towards Pro, counted by the site itself (Dec 6 2026).
+    if (d.funnel) {
+      const F = {}; d.funnel.forEach(r => { F[r.e] = r; });
+      const rate = (a, b) => (F[a] && F[b] && F[b].d7) ? Math.round(100 * F[a].d7 / F[b].d7) + '%' : '–';
+      html += `<div class="admin-sec"><div class="mkt-h">Steps to Pro</div><div class="compare-scroll"><table class="admin-table"><thead><tr><th>Step</th><th>Today</th><th>7 days</th><th>30 days</th><th>Accounts, 7 days</th><th>Accounts, 30 days</th></tr></thead><tbody>`
+        + d.funnel.map(r => `<tr><td>${esc(r.label)}</td><td>${r.today}</td><td>${r.d7}</td><td>${r.d30}</td><td>${r.u7}</td><td>${r.u30}</td></tr>`).join('')
+        + `</tbody></table></div><p class="compare-note">Last 7 days: ${rate('see_pro', 'wall')} of blurred pages led to a See Pro click, ${rate('checkout', 'pricing')} of Pricing visits to a checkout, and ${rate('subscribed', 'checkout')} of checkouts to a subscription. Accounts counts each account once a day. Visitors who are not signed in count in the totals only.</p></div>`;
+    }
     html += `<div class="admin-sec"><div class="mkt-h">Recent errors (${(d.errors || []).length})</div>` + ((d.errors || []).length ? d.errors.map(e => `<div class="err-line">${esc(hms(e.t))}: ${esc(e.msg)}</div>`).join('') : `<p class="compare-note">No errors logged.</p>`) + `</div>`;
     $('adminBody').innerHTML = html;
     // Feedback from the prompt after the fifth reading. "May quote" is only

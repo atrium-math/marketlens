@@ -150,7 +150,7 @@ const usage = { total: 0 };            // per-endpoint request counters (reset o
 // cannot mint unlimited keys by inventing paths.
 const KNOWN_API = new Set([
   '/api/stock', '/api/quotes', '/api/fundamentals', '/api/analyze', '/api/analyze-stream',
-  '/api/analyze-image', '/api/compare', '/api/screen', '/api/watchlist', '/api/alerts',
+  '/api/analyze-image', '/api/compare', '/api/screen', '/api/watchlist', '/api/alerts', '/api/funnel',
   '/api/movers', '/api/ranked', '/api/admin', '/api/admin/plan', '/api/stream',
   '/api/admin/affiliate', '/api/admin/payout', '/api/affiliate/payout',
   '/api/admin/affiliate/pay', '/api/admin/affiliate/sync', '/api/admin/affiliate/ledger',
@@ -713,6 +713,44 @@ function dueDay(day) {
 
 // The one symbol read in full for visitors: the front page's example.
 const SAMPLE_SYMBOL = 'SPY';
+// ---- Funnel counts (Dec 6 2026) ----
+// How many people reach each step on the way to paying, counted by the site
+// itself so the numbers do not depend on who allowed Google Analytics. Daily
+// totals only, plus how many distinct accounts did each step; nothing about
+// who did what is kept beyond the per-account marker that stops a repeat
+// being counted twice in a day, which goes when the account is deleted.
+const FUNNEL = [
+  ['free_read', 'Used the daily free reading'],
+  ['wall', 'Saw the blurred page'],
+  ['see_pro', 'Clicked See Pro'],
+  ['pricing', 'Opened Pricing'],
+  ['checkout', 'Started checkout'],
+  ['subscribed', 'Subscribed'],
+  ['canceled', 'Canceled'],
+];
+const CLIENT_FUNNEL = new Set(['see_pro', 'pricing']);
+function funnel(event, uid) {
+  db.bumpUsage('funnel', event, 1e9).catch(() => {});
+  if (uid) db.reserveUsage('u:' + uid, 'fu:' + event, 1)
+    .then(first => first && db.bumpUsage('funnel-u', event, 1e9)).catch(() => {});
+}
+async function funnelReport() {
+  const dayAgo = (n) => new Date(Date.now() - n * 86400e3).toISOString().slice(0, 10);
+  const today = dayAgo(0), d7 = dayAgo(6), d30 = dayAgo(29);
+  const [tot, uni] = await Promise.all([db.usageRange('funnel', d30), db.usageRange('funnel-u', d30)]);
+  const sum = (rows, e, from) => rows.reduce((a, r) => a + (r.kind === e && r.day >= from ? r.n : 0), 0);
+  return FUNNEL.map(([e, label]) => ({ e, label, today: sum(tot, e, today), d7: sum(tot, e, d7), d30: sum(tot, e, d30), u7: sum(uni, e, d7), u30: sum(uni, e, d30) }));
+}
+async function handleFunnel(req, res) {
+  if (throttled(res, [['funnel:ip:' + clientIp(req), 30, 60000]])) return;
+  const b = await readBody(req, 2000);
+  const e = String((b && b.e) || '');
+  if (!CLIENT_FUNNEL.has(e)) return json(res, 400, { error: 'unknown event' });
+  const user = await currentUser(req).catch(() => null);
+  funnel(e, user && user.id);
+  return json(res, 200, { ok: true });
+}
+
 // One full reading a day on a free account (Dec 3 2026). The first stock a
 // free account opens each day (UTC) is read in full, the trade plan included,
 // and stays open on return visits that day; every other stock that day shows
@@ -723,6 +761,7 @@ async function dailyRead(user, symbol) {
   let today = await db.usageFind(k, 'read:');
   if (!today && await db.reserveUsage(k, 'readday', 1)) {
     await db.reserveUsage(k, 'read:' + symbol, 1);
+    funnel('free_read', user.id);
     return { open: true, symbol };
   }
   if (!today) today = await db.usageFind(k, 'read:');
@@ -821,7 +860,7 @@ async function handleStock(req, res, symbol, strategy, direction, interval) {
   let freeRead = null;
   if (user && !pro && !sample) {
     try { freeRead = await dailyRead(user, symbol); } catch (e) { logError(e); freeRead = { open: true, symbol: null }; }
-    if (!freeRead.open) return json(res, 200, Object.assign({ locked: true, lockReason: 'daily', freeRead }, head));
+    if (!freeRead.open) { funnel('wall', user.id); return json(res, 200, Object.assign({ locked: true, lockReason: 'daily', freeRead }, head)); }
   }
   const a = I.analyze(closes, strategy, direction);
   const full = pro || sample || !!(freeRead && freeRead.open);
@@ -3300,6 +3339,7 @@ async function handleAdmin(req, res) {
     affiliateSync: { ...affSync, stripe: !!STRIPE_SECRET_KEY },
     autoPay: await autoPayInfo(),
     usage,
+    funnel: await funnelReport().catch(e => { logError(e); return null; }),
     errors: errorLog.slice(-25).reverse(),
     store: db.storeMode(),
     // Why the store is memory when a database was configured: the one line
@@ -4657,6 +4697,7 @@ async function handleCheckout(req, res) {
     // sit beside the subscribe button on the Plans page, and Stripe's own
     // checkout states the trial and the renewal.
     const s = await stripePost('checkout/sessions', params);
+    funnel('checkout', user.id);
     // Told plainly before they reach the card form, so nobody expects a
     // trial and finds a charge. Which signal tripped is not said: that
     // would be a guide to getting round it.
@@ -4964,13 +5005,14 @@ async function handleWebhook(req, res) {
         // so the webhook answers 500 and Stripe sends the event again.
         if (s.subscription) await trialCardCheck(s.client_reference_id, s.subscription);
         if (s.subscription && event.type === 'checkout.session.completed') {
+          funnel('subscribed', s.client_reference_id);
           try { await sendSubscribedEmail(req, await db.getUserById(s.client_reference_id), s.subscription); } catch (e) { logError(e); }
         }
       }
     } else if (event.type === 'customer.subscription.deleted' ||
       (event.type === 'customer.subscription.updated' && ['canceled', 'unpaid', 'incomplete_expired'].includes(event.data.object.status))) {
       const u = await db.findByStripeSub(event.data.object.id);
-      if (u) await db.setFree(u.id);
+      if (u) { if (u.plan === 'pro') funnel('canceled', u.id); await db.setFree(u.id); }
     } else if (event.type === 'customer.subscription.updated' && ['active', 'trialing'].includes(event.data.object.status)) {
       // A subscription that comes back (a past-due card paid, a resumed plan).
       const u = await db.findByStripeSub(event.data.object.id);
@@ -5964,6 +6006,7 @@ const server = http.createServer(async (req, res) => {
     if (url === '/api/screen' && req.method === 'GET') return await handleScreen(req, res, req.url.split('?')[1] || '');
     if (url === '/api/billing/webhook' && req.method === 'POST') return await handleWebhook(req, res);
     if (url === '/api/billing/checkout' && req.method === 'POST') return await handleCheckout(req, res);
+    if (url === '/api/funnel' && req.method === 'POST') return await handleFunnel(req, res);
     if (url === '/api/billing/portal' && req.method === 'POST') return await handlePortal(req, res);
     if (url === '/api/billing/manage' && req.method === 'GET') return await handleManage(req, res);
     if (url === '/api/billing/pause' && req.method === 'POST') return await handleSubChange(req, res, 'pause');
