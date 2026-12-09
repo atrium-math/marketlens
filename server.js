@@ -936,12 +936,16 @@ async function handleStock(req, res, symbol, strategy, direction, interval) {
   // length, the sell-by date, the 80% range on that day and the odds of the
   // stop or each target being reached first, long and short. Both tested on
   // 2016-2026 (see HOLD_VOLK in indicators.js; ranges held 78-80%).
+  // Crypto too (Dec 8 2026): it trades every day, so a hold counts calendar
+  // days and its range uses the crypto horizons (see BAND_H in indicators.js).
+  // Before this a pair had no ranges, and the page's accuracy slider moved
+  // without changing anything.
   let hold = null;
-  if (interval === '1day' && !isPair && candles.length >= 300) {
+  if (interval === '1day' && candles.length >= 300) {
     try {
       const lastDay = String(data.prices[data.prices.length - 1].date || '').slice(0, 10);
       const dates = []; let d = lastDay;
-      for (let i = 0; i < 400 && dates.length < I.HOLD_MAX; i++) { d = MKT.addDays(d, 1); if (MKT.isTradingDay(d)) dates.push(d); }
+      for (let i = 0; i < 400 && dates.length < I.HOLD_MAX; i++) { d = MKT.addDays(d, 1); if (isPair || MKT.isTradingDay(d)) dates.push(d); }
       // "Choose how accurate it is": a range per level (5, 6, 7, 8, 9 and
       // 9.5 in 10). Tested 2016 to 2026, each held within about a point of
       // what it says (see LAND_LEVELS). The tighter ranges (50 to 75%) are
@@ -949,13 +953,13 @@ async function handleStock(req, res, symbol, strategy, direction, interval) {
       const ranges = [], S = I.landingSamples(candles);
       const shown = I.LAND_LEVELS.filter(L => full || L >= 80);
       for (let N = 2; N <= I.HOLD_MAX; N++) {
-        const r = I.rangeAt(closes, N, { flags, vix, earn, ohlc: candles });
+        const r = isPair ? I.rangeAt(closes, N, { crypto: true }) : I.rangeAt(closes, N, { flags, vix, earn, ohlc: candles });
         const all = r && S ? I.landingLevels(S[N], r.low, r.high) : null;
         const levels = {}; if (all) shown.forEach(L => { levels[L] = all[L]; });
         ranges.push(all ? { days: N, earnings: !!r.earnings, levels } : { days: N });
       }
       const side = (dir) => { const L = I.tradeLevels(candles, dir); return L ? I.holdOdds(candles, L, 2) : null; };
-      hold = { asOf: lastDay, dates, ranges, pro: full, member: pro, levels: I.LAND_LEVELS,
+      hold = { asOf: lastDay, dates, ranges, pro: full, member: pro, levels: I.LAND_LEVELS, crypto: isPair,
         long: full ? side('long') : null, short: full ? side('short') : null,
         tradeLocked: !full, freeRead };
     } catch (e) { logError(e); }

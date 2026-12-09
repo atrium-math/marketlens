@@ -381,10 +381,18 @@
   // the first load on a phone.
   let dayLongFmt = null;
   function fmtDayLong(iso) { try { dayLongFmt = dayLongFmt || new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }); return dayLongFmt.format(new Date(iso + 'T12:00:00Z')); } catch (e) { return iso; } }
+  // Crypto holds count calendar days, so its buttons say days, not weeks.
+  const CHIP_STOCK = { 2: '2 days', 3: '3 days', 5: '1 week', 10: '2 weeks', 15: '3 weeks', 20: '4 weeks' };
   function renderHold(d) {
     if (d !== undefined) holdData = d;
     const H = holdData && holdData.hold, card = $('holdCard');
     if (!card) return;
+    // The slider only means something when there are ranges to choose
+    // between (daily charts with enough history); elsewhere it is hidden
+    // rather than left to move without changing anything.
+    const slider = document.querySelector('.hold-acc');
+    if (slider) slider.hidden = !(H && H.ranges && H.ranges.some(r => r.levels && Object.keys(r.levels).length));
+    $('holdN').querySelectorAll('.hold-chip').forEach(b => { b.textContent = H && H.crypto ? b.dataset.n + ' days' : CHIP_STOCK[b.dataset.n]; });
     const side = H && H[holdSide];
     if (!H || !H.dates || !H.ranges || (!side && !H.tradeLocked)) { card.classList.add('hidden'); return; }
     card.classList.remove('hidden');
@@ -2422,7 +2430,7 @@
     if (!d) return null;
     const H = d.hold, f = (v) => (+v).toFixed(2);
     const r = H && H.ranges && H.ranges.find(x => x.days === holdN && x.levels), acc = accFor(r), x = acc && leanOf(levelAt(r, acc), holdSide);
-    if (x) return { k: `By ${fmtDayLong(H.dates[holdN - 1])}`, v: `${f(x.low)} – ${f(x.high)}`, m: `${acc}% chance${UP_RATE[holdN] ? ` · more likely up (${UP_RATE[holdN]}%)` : ''}` };
+    if (x) return { k: `By ${fmtDayLong(H.dates[holdN - 1])}`, v: `${f(x.low)} – ${f(x.high)}`, m: `${acc}% chance${UP_RATE[holdN] && !H.crypto ? ` · more likely up (${UP_RATE[holdN]}%)` : ''}` };
     const b = (d.bands || []).find(x => x.days === 5 || x.days === 7);
     if (b) return { k: 'In 1 week', v: `${f(b.low)} – ${f(b.high)}`, m: '80% chance' };
     return null;

@@ -3057,3 +3057,4 @@ body[data-view="analyze"] .disclaimer { display: none; }
 #view-analyze .an-empty, #view-analyze .an-skel { max-width: 960px; margin-left: auto; margin-right: auto; }
 .an-px:empty { display: none; }
 #view-analyze.picking #examples { display: none; }
+.hold-acc[hidden] { display: none; }
