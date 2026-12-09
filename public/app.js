@@ -2452,11 +2452,12 @@
     const r = H && H.ranges && H.ranges.find(x => x.days === holdN && x.levels), acc = accFor(r), lv = acc && levelAt(r, acc);
     const px = d && +d.latest, lo = lv && +lv.low, hi = lv && +lv.high;
     if (!(px > 0 && lo > 0 && hi > 0)) { box.classList.add('hidden'); return; }
-    // Within 1% either way the range has no real lean, so it says Hold.
-    const mid = Math.sqrt(lo * hi), pct = (mid / px - 1) * 100, up = mid >= px, flat = Math.abs(pct) < 1;
-    $('cbAct').textContent = flat ? 'Hold' : up ? 'Buy' : 'Sell';
+    // Always the side it leans to (Dec 9 2026): there is no Hold, however
+    // small the lean. The midpoint line underneath shows how small it is.
+    const mid = Math.sqrt(lo * hi), pct = (mid / px - 1) * 100, up = mid >= px;
+    $('cbAct').textContent = up ? 'Buy' : 'Sell';
     $('cbSub').textContent = `Midpoint ${mid.toFixed(2)} (${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%) by ${fmtDayLong(H.dates[holdN - 1])}`;
-    box.className = 'call-badge ' + (flat ? 'flat' : up ? 'up' : 'down');
+    box.className = 'call-badge ' + (up ? 'up' : 'down');
   }
   // Called once the report is settled: if no overall lean came with it, the
   // headline falls back to the chart call rather than sitting on "Weighing".
@@ -4165,7 +4166,7 @@
     const aiN = limits.aiPerDay || AI_FALLBACK_N;
     const freeList = [
       ['Charts and every indicator', 1],
-      ['Buy, Hold or Sell and the price range', 1],
+      ['Buy or Sell and the price range', 1],
       ['One full trade plan a day', 1],
       [launch.free ? 'Written reports' : `${aiN} written reports a day`, 1],
       [`Watchlist and ${limits.alertMax || 3} price alerts`, 1],

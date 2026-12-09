@@ -5222,12 +5222,42 @@ try {
 // list, so a stock's page can say what the company is and a symbol nobody
 // lists (a typo, or a made-up one) is kept out of the index.
 const TICKER_NAMES = {};
+const TL = require('./tickerlist.js');
+let tickerSaved = [];
 try {
-  const raw = fs.readFileSync(path.join(PUBLIC, 'tickers.js'), 'utf8');
-  const sandbox = { window: {} };
-  new Function('window', raw)(sandbox.window);
-  for (const [sym, name] of sandbox.window.TICKER_LIST || []) TICKER_NAMES[sym] = name;
+  tickerSaved = TL.parse(fs.readFileSync(path.join(PUBLIC, 'tickers.js'), 'utf8'));
+  for (const [sym, name] of tickerSaved) TICKER_NAMES[sym] = name;
 } catch (e) { logError(e); }
+// New listings (Dec 9 2026): the saved list only changes when someone reruns
+// tools/build-tickers.mjs, so a company that went public since (Anthropic
+// was the case that showed it) could not be found in the picker. The server
+// now fetches Nasdaq's list shortly after starting and once a day, adds
+// anything new, keeps everything already offered, and serves that as
+// /tickers.js. If Nasdaq cannot be reached the saved file is served as before.
+let tickerLive = null;   // { body, tag, at, added }
+function nasdaqScreener() {
+  return new Promise((resolve, reject) => {
+    const r = https.request({ method: 'GET', hostname: 'api.nasdaq.com', path: '/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true',
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' } }, resp => {
+      if (resp.statusCode !== 200) { resp.resume(); return reject(new Error('nasdaq screener ' + resp.statusCode)); }
+      let d = ''; resp.setEncoding('utf8');
+      resp.on('data', c => { d += c; if (d.length > 20e6) r.destroy(new Error('nasdaq screener too large')); });
+      resp.on('end', () => { try { resolve(JSON.parse(d).data.rows); } catch (e) { reject(e); } });
+    });
+    r.on('error', reject); r.setTimeout(60000, () => r.destroy(new Error('nasdaq screener timeout'))); r.end();
+  });
+}
+async function refreshTickers() {
+  const fresh = TL.fromScreener(await nasdaqScreener());
+  // A short or broken download is not trusted: the full list is ~3,800.
+  if (fresh.length < 2000) throw new Error('nasdaq screener returned only ' + fresh.length + ' stocks');
+  const base = tickerLive ? TL.parse(tickerLive.body) : tickerSaved;
+  const list = TL.merge(fresh, base);
+  const known = new Set(tickerSaved.map(t => t[0]));
+  for (const [sym, name] of list) if (!TICKER_NAMES[sym]) TICKER_NAMES[sym] = name;
+  const body = TL.render(list, new Date().toISOString().slice(0, 10));
+  tickerLive = { body, tag: 'W/"tl-' + crypto.createHash('sha1').update(body).digest('hex').slice(0, 16) + '"', at: Date.now(), added: list.filter(t => !known.has(t[0])).length };
+}
 Object.assign(TICKER_NAMES, {
   'SPY': 'SPDR S&P 500 ETF', 'QQQ': 'Invesco QQQ (Nasdaq-100) ETF', 'DIA': 'SPDR Dow Jones ETF', 'IWM': 'iShares Russell 2000 ETF',
   'VOO': 'Vanguard S&P 500 ETF', 'VTI': 'Vanguard Total Stock Market ETF',
@@ -5885,6 +5915,11 @@ const server = http.createServer(async (req, res) => {
       else usage['/api/(unknown)'] = (usage['/api/(unknown)'] || 0) + 1;
     }
     // Keep-alive target (Dec 3 2026): tiny, uncached, touches nothing.
+    if (url === '/tickers.js' && tickerLive && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (req.headers['if-none-match'] === tickerLive.tag) { res.writeHead(304, { ETag: tickerLive.tag }); return res.end(); }
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', ETag: tickerLive.tag, 'Cache-Control': 'public, max-age=3600, must-revalidate' });
+      return res.end(req.method === 'HEAD' ? undefined : tickerLive.body);
+    }
     if (url === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end('ok');
@@ -6102,6 +6137,12 @@ db.init().then(async (storeMode) => {
     const warmSample = () => { try { http.get(`http://127.0.0.1:${PORT}/api/stock?symbol=${encodeURIComponent(SAMPLE_SYMBOL)}`, (r) => r.resume()).on('error', () => {}).setTimeout(30000, function () { this.destroy(); }); } catch (e) {} };
     setTimeout(warmSample, 5000).unref();
     setInterval(warmSample, 10 * 60e3).unref();
+    // New listings: Nasdaq's list a minute after start, then daily.
+    if (process.env.TICKER_REFRESH !== 'off') {
+      const tick = () => refreshTickers().then(() => console.log(`stock list refreshed: ${tickerLive.added} beyond the saved file`)).catch(logError);
+      setTimeout(tick, 60e3).unref();
+      setInterval(tick, 24 * 3600e3).unref();
+    }
     // Affiliate commissions are reconciled against Stripe a minute after boot
     // and then daily, so a missed webhook never leaves an affiliate short.
     // Connect is probed at boot and hourly until it answers, so enabling it
